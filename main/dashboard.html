@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Big Air Cleaner</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:system-ui,sans-serif;background:#1a1a2e;color:#eee;min-height:100vh;padding:20px}
+.container{max-width:600px;margin:0 auto}
+h1{font-size:1.4em;margin-bottom:20px}
+.card{background:#16213e;border-radius:12px;padding:20px;margin-bottom:16px;box-shadow:0 4px 20px rgba(0,0,0,.3)}
+.card h2{font-size:1.1em;margin-bottom:12px;color:#4a9eff}
+.row{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #333}
+.row:last-child{border-bottom:none}
+.label{color:#888}
+input[type="text"],input[type="password"]{width:100%;padding:10px;border:1px solid #333;border-radius:6px;background:#0f0f23;color:#eee;margin-bottom:10px}
+input:focus{outline:none;border-color:#4a9eff}
+button{padding:10px 20px;border:none;border-radius:6px;background:#4a9eff;color:#fff;cursor:pointer;margin-right:8px}
+button:hover{background:#3a8eef}
+button:disabled{background:#555;cursor:not-allowed}
+.btn-danger{background:#e74c3c}
+.btn-danger:hover{background:#c0392b}
+.btn-warn{background:#f39c12}
+.btn-warn:hover{background:#d68910}
+.status{margin-top:10px;font-size:.9em}
+.success{color:#4caf50}
+.error{color:#f44336}
+.slider-wrap{padding:10px 0}
+.slider-wrap input[type="range"]{width:100%;margin:10px 0}
+.speed-val{font-size:2em;text-align:center;color:#4a9eff}
+.mqtt-fields input{margin-bottom:8px}
+.progress{width:100%;height:20px;background:#333;border-radius:10px;overflow:hidden;margin:10px 0;display:none}
+.progress-bar{height:100%;background:#4a9eff;width:0%;transition:width 0.3s}
+input[type="file"]{margin-bottom:10px}
+.bins{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.bin{background:#0f0f23;padding:6px 12px;border-radius:4px;font-family:monospace;font-size:.85em}
+.calibrating{animation:pulse 1s infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.5}}
+.instructions{font-size:.9em;color:#888;margin-bottom:12px;line-height:1.5}
+</style>
+</head>
+<body>
+<div class="container">
+<h1>💨 Big Air Cleaner</h1>
+
+<div class="card">
+<h2>Fan Speed</h2>
+<div class="speed-val"><span id="speed">0</span>%</div>
+<div class="slider-wrap">
+<input type="range" id="speed-slider" min="0" max="100" value="0">
+</div>
+<div class="row"><span class="label">Mode</span><span id="mode">-</span></div>
+<div class="row"><span class="label">Raw ADC</span><span id="raw-mv">-</span></div>
+</div>
+
+<div class="card">
+<h2>Calibration</h2>
+<p class="instructions">Slowly cycle through all speed settings on the physical remote. The firmware will automatically detect and save each level.</p>
+<div>
+<button onclick="startCal()" id="cal-start-btn">Start Calibration</button>
+<button onclick="stopCal()" id="cal-stop-btn" class="btn-warn" style="display:none">Stop & Save</button>
+</div>
+<div class="status" id="cal-status"></div>
+<div class="row" style="margin-top:12px"><span class="label">Bins detected</span><span id="bin-count">0</span></div>
+<div class="bins" id="bins"></div>
+</div>
+
+<div class="card">
+<h2>Status</h2>
+<div class="row"><span class="label">IP Address</span><span id="ip">-</span></div>
+<div class="row"><span class="label">Free Heap</span><span id="heap">-</span></div>
+<div class="row"><span class="label">MQTT</span><span id="mqtt">-</span></div>
+<div class="row"><span class="label">Firmware</span><span id="firmware">-</span></div>
+</div>
+
+<div class="card">
+<h2>MQTT Settings</h2>
+<div class="mqtt-fields">
+<input type="text" id="mqtt-broker" placeholder="mqtt://192.168.1.100:1883">
+<input type="text" id="mqtt-user" placeholder="Username (optional)">
+<input type="password" id="mqtt-pass" placeholder="Password (optional)">
+</div>
+<button onclick="saveMqtt()">Save MQTT</button>
+<div class="status" id="mqtt-status"></div>
+</div>
+
+<div class="card">
+<h2>Firmware Update</h2>
+<input type="file" id="firmware-file" accept=".bin">
+<button onclick="uploadFirmware()" id="upload-btn">Upload</button>
+<div class="progress" id="progress"><div class="progress-bar" id="progress-bar"></div></div>
+<div class="status" id="ota-status"></div>
+</div>
+
+<div class="card">
+<h2>Change Password</h2>
+<input type="password" id="newpass" placeholder="New password">
+<button onclick="changePass()">Update Password</button>
+<div class="status" id="pass-status"></div>
+</div>
+</div>
+
+<script>
+let debounceTimer;
+let calPolling = null;
+
+async function loadStatus(){
+  try{
+    const r=await fetch('/api/status');
+    const d=await r.json();
+    document.getElementById('ip').textContent=d.ip||'-';
+    document.getElementById('heap').textContent=(d.heap/1024).toFixed(1)+' KB';
+    document.getElementById('mqtt').textContent=d.mqtt_connected?'Connected':'Disconnected';
+    document.getElementById('speed').textContent=d.fan_speed||0;
+    document.getElementById('speed-slider').value=d.fan_speed||0;
+    document.getElementById('mode').textContent=d.calibrating?'Calibrating':(d.local_mode?'Local':'MQTT');
+    document.getElementById('raw-mv').textContent=d.raw_mv+'mV';
+    updateCalUI(d.calibrating);
+  }catch(e){console.error(e)}
+}
+
+async function loadCalibration(){
+  try{
+    const r=await fetch('/api/calibration');
+    const d=await r.json();
+    document.getElementById('bin-count').textContent=d.bin_count;
+    const binsEl=document.getElementById('bins');
+    binsEl.innerHTML='';
+    d.bins.forEach((mv,i)=>{
+      const pct=d.bin_count>1?Math.round(i*100/(d.bin_count-1)):0;
+      const el=document.createElement('span');
+      el.className='bin';
+      el.textContent=mv+'mV → '+pct+'%';
+      binsEl.appendChild(el);
+    });
+    updateCalUI(d.calibrating);
+  }catch(e){console.error(e)}
+}
+
+function updateCalUI(calibrating){
+  const startBtn=document.getElementById('cal-start-btn');
+  const stopBtn=document.getElementById('cal-stop-btn');
+  const status=document.getElementById('cal-status');
+  if(calibrating){
+    startBtn.style.display='none';
+    stopBtn.style.display='inline-block';
+    status.className='status calibrating';
+    status.textContent='Calibrating... cycle through speeds on remote';
+    if(!calPolling) calPolling=setInterval(loadCalibration,500);
+  }else{
+    startBtn.style.display='inline-block';
+    stopBtn.style.display='none';
+    status.className='status';
+    status.textContent='';
+    if(calPolling){clearInterval(calPolling);calPolling=null;}
+  }
+}
+
+async function startCal(){
+  try{
+    await fetch('/api/calibration/start',{method:'POST'});
+    loadCalibration();
+  }catch(e){console.error(e)}
+}
+
+async function stopCal(){
+  try{
+    await fetch('/api/calibration/stop',{method:'POST'});
+    loadCalibration();
+  }catch(e){console.error(e)}
+}
+
+async function loadOtaStatus(){
+  try{
+    const r=await fetch('/api/ota');
+    const d=await r.json();
+    document.getElementById('firmware').textContent=d.version+' ('+d.partition+')';
+  }catch(e){}
+}
+
+async function loadMqttConfig(){
+  try{
+    const r=await fetch('/api/mqtt');
+    const d=await r.json();
+    document.getElementById('mqtt-broker').value=d.broker||'';
+    document.getElementById('mqtt-user').value=d.user||'';
+  }catch(e){}
+}
+
+document.getElementById('speed-slider').addEventListener('input',function(e){
+  document.getElementById('speed').textContent=e.target.value;
+  clearTimeout(debounceTimer);
+  debounceTimer=setTimeout(()=>setSpeed(e.target.value),200);
+});
+
+async function setSpeed(val){
+  try{
+    await fetch('/api/fan/speed',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({speed:parseInt(val)})});
+  }catch(e){console.error(e)}
+}
+
+async function saveMqtt(){
+  const status=document.getElementById('mqtt-status');
+  const broker=document.getElementById('mqtt-broker').value;
+  const user=document.getElementById('mqtt-user').value;
+  const pass=document.getElementById('mqtt-pass').value;
+  try{
+    const r=await fetch('/api/mqtt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({broker,user,pass})});
+    const d=await r.json();
+    if(d.ok){status.className='status success';status.textContent='Saved. Reboot to apply.';}
+    else{status.className='status error';status.textContent='Failed';}
+  }catch(e){status.className='status error';status.textContent='Error';}
+}
+
+async function uploadFirmware(){
+  const fileInput=document.getElementById('firmware-file');
+  const status=document.getElementById('ota-status');
+  const progress=document.getElementById('progress');
+  const progressBar=document.getElementById('progress-bar');
+  const btn=document.getElementById('upload-btn');
+  
+  if(!fileInput.files[0]){status.className='status error';status.textContent='Select a file';return;}
+  
+  const file=fileInput.files[0];
+  if(!file.name.endsWith('.bin')){status.className='status error';status.textContent='Must be .bin file';return;}
+  
+  btn.disabled=true;
+  progress.style.display='block';
+  status.className='status';
+  status.textContent='Uploading...';
+  
+  const xhr=new XMLHttpRequest();
+  xhr.open('POST','/api/ota',true);
+  xhr.upload.onprogress=function(e){
+    if(e.lengthComputable){
+      const pct=Math.round((e.loaded/e.total)*100);
+      progressBar.style.width=pct+'%';
+      status.textContent='Uploading: '+pct+'%';
+    }
+  };
+  xhr.onload=function(){
+    if(xhr.status===200){
+      status.className='status success';
+      status.textContent='Success! Rebooting...';
+    }else{
+      status.className='status error';
+      status.textContent='Failed: '+xhr.responseText;
+      btn.disabled=false;
+    }
+  };
+  xhr.onerror=function(){
+    status.className='status error';
+    status.textContent='Upload error';
+    btn.disabled=false;
+  };
+  xhr.send(file);
+}
+
+async function changePass(){
+  const pass=document.getElementById('newpass').value;
+  const status=document.getElementById('pass-status');
+  if(!pass){status.className='status error';status.textContent='Enter password';return;}
+  try{
+    const r=await fetch('/api/password',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:pass})});
+    const d=await r.json();
+    if(d.ok){status.className='status success';status.textContent='Password updated';document.getElementById('newpass').value='';}
+    else{status.className='status error';status.textContent='Failed';}
+  }catch(e){status.className='status error';status.textContent='Error';}
+}
+
+loadStatus();
+loadOtaStatus();
+loadMqttConfig();
+loadCalibration();
+setInterval(loadStatus,5000);
+</script>
+</body>
+</html>

@@ -1,0 +1,15 @@
+menu "WiFi Template Config"
+
+config BUTTON_GPIO
+    int "Button GPIO"
+    default 0
+    help
+        GPIO pin for reset button (hold 10s for factory reset)
+
+config MDNS_HOSTNAME
+    string "mDNS hostname"
+    default "device"
+    help
+        Device will be accessible at <hostname>.local
+
+endmenu
